@@ -9,6 +9,10 @@ on:
         description: 'Force rebuild even if no new release'
         type: boolean
         default: false
+      build_updater:
+        description: 'Also build "Magisk Updater" (same app under another package name, for moving off an old signing key)'
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -78,6 +82,26 @@ jobs:
             exit 1
           fi
 
+      - name: Configure signing key
+        if: steps.check.outputs.skip != 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.MAGISK_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.MAGISK_KEYSTORE_PASS }}
+        run: |
+          # Every build must use the same key: Magisk only trusts an app signed
+          # with the key it was built with.
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::error::MAGISK_KEYSTORE_B64 / MAGISK_KEYSTORE_PASS secrets are missing."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          {
+            echo "keyStore=$RUNNER_TEMP/release.p12"
+            echo "keyStorePass=$KEYSTORE_PASS"
+            echo "keyAlias=magisk"
+            echo "keyPass=$KEYSTORE_PASS"
+          } > magisk-src/config.prop
+
       - name: Set up NDK
         if: steps.check.outputs.skip != 'true'
         run: |
@@ -89,6 +113,25 @@ jobs:
         run: |
           cd magisk-src
           python build.py -vr all
+
+      - name: Build Magisk Updater
+        if: steps.check.outputs.skip != 'true' && github.event.inputs.build_updater == 'true'
+        run: |
+          cd magisk-src
+          cp out/app-release.apk ../app-release.apk.main
+          sed -i 's/applicationId = "com.topjohnwu.magisk"/applicationId = "com.topjohnwu.magisk.updater"/' app/build-logic/src/main/java/Setup.kt
+          sed -i 's/android:label="Magisk"/android:label="Magisk Updater"/' app/core/src/main/AndroidManifest.xml
+          grep -q 'com.topjohnwu.magisk.updater' app/build-logic/src/main/java/Setup.kt
+          python build.py -vr app
+          cp out/app-release.apk ../magisk-updater.apk
+          cp ../app-release.apk.main out/app-release.apk
+
+      - name: Upload Magisk Updater
+        if: steps.check.outputs.skip != 'true' && github.event.inputs.build_updater == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: magisk-updater
+          path: magisk-updater.apk
 
       - name: Collect build output
         if: steps.check.outputs.skip != 'true'
